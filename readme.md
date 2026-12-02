@@ -54,3 +54,4 @@ pip install -r requirements.txt
 ├── book.txt             # Generated book content (created/updated by the script)
 ├── requirements.txt
 ```
+The writer uses loopback Ollama by default. Set `OLLAMA_URL` to explicitly select another loopback URL or an HTTPS endpoint.
