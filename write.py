@@ -6,12 +6,12 @@ import os
 import datetime
 import argparse
 import csv
+from urllib.parse import urlsplit
 
 from tqdm import tqdm
 
 # Updated URL and model name
-OLLAMA_URL = "http://localhost:11434/api/generate"
-# OLLAMA_URL = "http://192.168.1.79:11434/api/generate"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
 MODEL_NAME = "llama3.3"
 
 def parse_arguments():
@@ -42,35 +42,40 @@ def call_ollama_api(prompt: str, verbose: bool) -> str:
         "model": MODEL_NAME
     }
 
-    debug_print("\n--- DEBUG: Sending payload to Ollama ---", verbose)
-    debug_print(json.dumps(payload, indent=2), verbose)
-    
     try:
-        response = requests.post(OLLAMA_URL, json=payload, stream=True)
-        response.raise_for_status()
-    except requests.exceptions.RequestException as e:
-        print(f"Error connecting to Ollama API: {e}")
-        sys.exit(1)
-    
-    generated_text = ""
-    for line in response.iter_lines(decode_unicode=True):
-        # Debug print each raw line from the stream
-        debug_print(f"DEBUG: Raw line from Ollama: {line}", verbose)
-        if line:
-            try:
-                data = json.loads(line)
-                # Ollama response is in data["response"]
-                if "response" in data:
-                    generated_text += data["response"]
-                if data.get("done", False) is True:
-                    break
-            except json.JSONDecodeError as e:
-                debug_print(f"DEBUG: JSONDecodeError occurred: {e}", verbose)
-                continue
+        url = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL)
+        parsed = urlsplit(url)
+        local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        if not parsed.hostname or parsed.username is not None or not (local_http or parsed.scheme == "https"):
+            raise ValueError("Ollama URL must use loopback HTTP or HTTPS")
 
-    debug_print("\n--- DEBUG: Generated text received ---", verbose)
-    debug_print(generated_text, verbose)
-    return generated_text.strip()
+        debug_print("Sending request to Ollama", verbose)
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.post(url, json=payload, stream=True, timeout=(5, 120), allow_redirects=False) as response:
+                response.raise_for_status()
+                if not 200 <= response.status_code < 300:
+                    raise ValueError("Unexpected Ollama response status")
+                pieces = []
+                for line in response.iter_lines(decode_unicode=True):
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    if isinstance(data.get("response"), str):
+                        pieces.append(data["response"])
+                    if data.get("done") is True:
+                        break
+    except (ValueError, requests.exceptions.RequestException):
+        print("Could not read a response from the configured Ollama endpoint.")
+        sys.exit(1)
+
+    debug_print("Received response from Ollama", verbose)
+    return "".join(pieces).strip()
 
 
 def write_chapter_to_book(
@@ -237,8 +242,7 @@ def main():
                     "Please read and acknowledge the story so far. "
                     "When you're done, just say 'Understood.'"
                 )
-                acknowledgement = call_ollama_api(prompt, verbose=verbose)
-                debug_print(f"Ollama Acknowledgement: {acknowledgement}\n", verbose)
+                call_ollama_api(prompt, verbose=verbose)
                 time.sleep(1)
 
     # Once the loop finishes, we have a complete book
